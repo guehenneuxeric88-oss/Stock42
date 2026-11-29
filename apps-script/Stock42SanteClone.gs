@@ -83,9 +83,10 @@ function doPost(e){
   if(action==='ping')return scReceipt_(requestId,{ok:true,service:SC_SERVICE,readOnly:false});
   const lock=LockService.getScriptLock();lock.waitLock(20000);
   try{
-   if(action==='snapshot')return scReceipt_(requestId,b.data&&b.data.allocationModel===3?scRead_():scLegacyRead_());
+   if(action==='snapshot')return scReceipt_(requestId,scSnapshotWithBackup_(b.data));
+   if(action==='backupStatus'||action==='backupNow')return scReceipt_(requestId,scBackupAction_(action,requestId));
    if(!['quickEntry','order','receive','movement','assign','container','split','redistribute','inventory'].includes(action))throw Error('Action Santé inconnue.');
-   return scReceipt_(requestId,scMutate_(action,b.data||{},requestId));
+   return scReceipt_(requestId,scMutationWithBackup_(action,b.data||{},requestId));
   }finally{lock.releaseLock();}
  }catch(err){return /^[a-f0-9]{32}$/.test(requestId)?scReceipt_(requestId,{ok:false,error:String(err&&err.message||err),rejected:!err.uncertain}):scJson_({ok:false,error:'invalid_request'});}
 }
@@ -377,6 +378,7 @@ function scMutate_(action,data,id){
  }
  throw Error('Action Santé inconnue.');
 }
+
 
 
 
