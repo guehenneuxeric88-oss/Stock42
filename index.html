@@ -1226,7 +1226,7 @@ function currentQtyForLot(lotData){
     movements=movements.filter(m=>{
       const date=String(m.date||m.createdAt||'').slice(0,10)
         .replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, '$3-$2-$1');
-      return date>'2026-12-04';
+      return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date>'2026-12-04' : true;
     });
   }
   const exited=movements.reduce((sum,m)=>{
