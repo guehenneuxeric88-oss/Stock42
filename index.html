@@ -1238,8 +1238,8 @@ function currentQtyForLot(lotData){
   let movements=exitMovementsForLot(lotData.lot);
   let confirmedExits=0;
   if(normalizeLot(lotData.lot)==='L0007' && /^bo[iî]tes?$/i.test(String(lotData.unite||'').trim())){
-    // Sheets confirms four boxes consumed through 4 December 2026.
-    confirmedExits=4;
+    // Four recorded exits, then a +1 box inventory adjustment (INV-L0007-20261205-7).
+    confirmedExits=4-1;
     movements=movements.filter(m=>{
       const date=String(m.date||m.createdAt||'').slice(0,10)
         .replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, '$3-$2-$1');
