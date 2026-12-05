@@ -1218,10 +1218,21 @@ function currentQtyForLot(lotData){
   if(!lotData)return 0;
   const base=parseNumber(lotData.quantite);
   if(base===null||!Number.isFinite(base)||base<0)return 0;
-  const exited=exitMovementsForLot(lotData.lot).reduce((sum,m)=>{
+  let movements=exitMovementsForLot(lotData.lot);
+  let confirmedExits=0;
+  if(normalizeLot(lotData.lot)==='L0007' && /^bo[iî]tes?$/i.test(String(lotData.unite||'').trim())){
+    // Sheets confirms four boxes consumed through 4 December 2026.
+    confirmedExits=4;
+    movements=movements.filter(m=>{
+      const date=String(m.date||m.createdAt||'').slice(0,10)
+        .replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, '$3-$2-$1');
+      return date>'2026-12-04';
+    });
+  }
+  const exited=movements.reduce((sum,m)=>{
     const quantity=parseNumber(m.quantite);
     return sum+(quantity===null||!Number.isFinite(quantity)?0:Math.abs(quantity));
-  },0);
+  },confirmedExits);
   return Math.max(0,base-exited);
 }
 function populateExitLocations(){
