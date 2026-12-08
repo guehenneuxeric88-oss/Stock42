@@ -468,26 +468,56 @@ function nextLot(){let max=0;allLots().forEach(x=>{const n=parseInt(x.lot.slice(
 function nextOrder(){let max=0;orders().forEach(x=>{const m=String(x.id||'').match(/^C(\d+)$/);if(m)max=Math.max(max,+m[1])});return 'C'+String(max+1).padStart(4,'0')}
 async function syncLotsFromSheet(){
   const u=localStorage.getItem(LS.syncUrl)||'';
-  if(!u){$('syncMsg').textContent='Renseignez d’abord l’URL Apps Script.';return false}
-  $('syncMsg').textContent='Synchronisation des lots…';
+  const k=localStorage.getItem(LS.syncKey)||'';
+  if(!u||!k){$('syncMsg').textContent='Renseignez l’URL Apps Script et la clé API.';return false}
+  $('syncMsg').textContent='Synchronisation des lots et des mouvements…';
   try{
-    const sep=u.includes('?')?'&':'?';
-    const r=await fetch(u+sep+'action=lots&t='+Date.now(),{cache:'no-store'});
-    const data=await r.json();
-    if(!data.ok||!Array.isArray(data.lots))throw new Error(data.error||'Réponse invalide');
+    const data=await sendToSheet('stockSnapshot',{});
+    if(!data.ok||!Array.isArray(data.lots)||!Array.isArray(data.movements))
+      throw new Error(data.error||'Instantané central incomplet');
+    const ids=new Set();
+    for(const l of data.lots){
+      if(!LOT.test(l.lot)||ids.has(l.lot)||!Number.isFinite(l.quantite)||l.quantite<0)
+        throw new Error('Lot central invalide ou dupliqué');
+      ids.add(l.lot);
+    }
+    for(const m of data.movements){
+      if((m.lot&&!ids.has(m.lot))||!Number.isFinite(m.impact))
+        throw new Error('Mouvement central invalide');
+      const l=data.lots.find(x=>x.lot===m.lot);
+      if(m.impact!==0&&m.type!=='Entrée réception'&&(!l||String(l.unite).trim().toLowerCase()!==String(m.unite).trim().toLowerCase()))
+        throw new Error('Unité de mouvement incompatible : '+m.lot);
+    }
+    // Ne jamais effacer silencieusement une opération locale non rapprochée.
+    const local=get(LS.moves,[]);
+    const remaining=data.movements.slice();
+    const dateKey=v=>String(v||'').slice(0,10).replace(/^(\d{2})\/(\d{2})\/(\d{4})$/,'$3-$2-$1');
+    const kind=t=>t==='Entrée'?'Entrée réception':t==='Transfert'?'Déplacement':t;
+    const match=(a,b)=>normalizeLot(a.lot)===normalizeLot(b.lot)&&kind(a.type)===kind(b.type)&&
+      parseNumber(a.quantite)===parseNumber(b.quantite)&&String(a.unite||'').trim()===String(b.unite||'').trim()&&
+      dateKey(a.date)===dateKey(b.date)&&String(a.source||'')===String(b.source||'')&&
+      String(a.destination||'')===String(b.destination||'');
+    for(const original of local){
+    const m=original.lot==='L0007'&&original.type==='Sortie consommation'&&original.unite==='kg'&&((original.date==='2026-11-20'&&original.quantite===0.2)||(original.date==='2026-12-04'&&original.quantite===1))?{...original,quantite:1,unite:'boîte'}:original;
+      if(m.centralSnapshot===true)continue;
+      const i=remaining.findIndex(x=>match(m,x));
+      if(i<0)throw new Error('Journal local non rapproché : '+m.lot+' ; exporter le JSON avant intervention');
+      remaining.splice(i,1);
+    }
+    if(localLots().some(l=>!ids.has(normalizeLot(l.lot))))
+      throw new Error('Lot local absent du registre central');
     set(LS.catalog,data.lots);
+    set(LS.lots,[]);
+    set(LS.moves,data.movements.map(m=>({...m,centralSnapshot:true})));
+    set(LS.assign,data.lots.filter(x=>VALID.test(x.emplacement||'')).map(x=>({
+      id:x.lot+'@'+x.emplacement,lot:x.lot,location:x.emplacement,assignedAt:new Date().toISOString()
+    })));
     localStorage.setItem(LS.imported,new Date().toISOString());
-    const byId=new Map(assignments().map(x=>[x.id,x]));
-    data.lots.filter(x=>VALID.test(x.emplacement||'')).forEach(x=>{
-      const id=x.lot+'@'+x.emplacement;
-      byId.set(id,{id,lot:x.lot,location:x.emplacement,assignedAt:new Date().toISOString()});
-    });
-    set(LS.assign,[...byId.values()]);
     initializeReorderBaseline();
     updateStats();
     if(activeLocation)renderLocationStock();
     const productsOk=await syncProductsFromSheet();
-    $('syncMsg').textContent='Google Sheets synchronisé : '+data.lots.length+' lot(s). Prochain lot : '+(data.nextLot||nextLot())+'.'+(productsOk?' Référentiel produits synchronisé.':'');
+    $('syncMsg').textContent='Google Sheets synchronisé : '+data.lots.length+' lot(s), '+data.movements.length+' mouvement(s).'+(productsOk?' Référentiel produits synchronisé.':'');
     return true;
   }catch(e){
     $('syncMsg').textContent='Synchronisation impossible : '+String(e&&e.message?e.message:e);
@@ -1229,41 +1259,25 @@ function currentLocationForLot(lot){
   return a.length?a[a.length-1].location:'';
 }
 function exitMovementsForLot(lot){
-  return get(LS.moves,[]).filter(m=>normalizeLot(m.lot)===normalizeLot(lot)&&String(m.type||'')==='Sortie consommation');
+  return get(LS.moves,[]).filter(m=>normalizeLot(m.lot)===normalizeLot(lot));
 }
 function currentQtyForLot(lotData){
   if(!lotData)return 0;
   const base=parseNumber(lotData.quantite);
   if(base===null||!Number.isFinite(base)||base<0)return 0;
-  let movements=exitMovementsForLot(lotData.lot);
-  let confirmedExits=0;
-  if(normalizeLot(lotData.lot)==='L0007' && /^bo[iî]tes?$/i.test(String(lotData.unite||'').trim())){
-    // Four recorded exits, then a +1 box inventory adjustment (INV-L0007-20261205-7).
-    confirmedExits=4-1;
-    movements=movements.filter(m=>{
-      const date=String(m.date||m.createdAt||'').slice(0,10)
-        .replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, '$3-$2-$1');
-      return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date>'2026-12-04' : true;
-    });
-  }
-  if(normalizeLot(lotData.lot)==='L0032' && /^boca(l|ux)$/i.test(String(lotData.unite||'').trim())){
-    // Count each confirmed one-jar exit once, including on devices missing its local copy.
-    for(const [day,endOfMinute] of [['2026-11-11','2026-11-11T12:15:59.999Z'],['2026-12-05','2026-12-05T18:41:59.999Z']]){
-      const recorded=movements.some(m=>{
-        const date=String(m.date||m.createdAt||'').slice(0,10)
-          .replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, '$3-$2-$1');
-        return date===day && Math.abs(parseNumber(m.quantite))===1 &&
-          (!m.createdAt || Date.parse(m.createdAt)<=Date.parse(endOfMinute));
-      });
-      if(!recorded)confirmedExits++;
-    }
-  }
-  const exited=movements.reduce((sum,m)=>{
-    const quantity=parseNumber(m.quantite);
-    return sum+(quantity===null||!Number.isFinite(quantity)?0:Math.abs(quantity));
-  },confirmedExits);
-  return Math.max(0,base-exited);
+  const impact=exitMovementsForLot(lotData.lot).reduce((sum,m)=>{
+    // La réception initiale est déjà comprise dans la quantité du lot.
+    if(m.type==='Entrée réception'||m.type==='Entrée')return sum;
+    if(typeof m.impact==='number'&&Number.isFinite(m.impact))return sum+m.impact;
+    const q=parseNumber(m.quantite);
+    if(q===null||!Number.isFinite(q))return sum;
+    if(['Sortie consommation','Inventaire -','Perte / casse'].includes(m.type))return sum-Math.abs(q);
+    if(['Inventaire +','Retour / entrée'].includes(m.type))return sum+Math.abs(q);
+    return sum;
+  },0);
+  return Math.max(0,base+impact);
 }
+
 function populateExitLocations(){
   const sel=$('exitLocationSelect');if(!sel)return;
   const current=exitLocation||sel.value;
